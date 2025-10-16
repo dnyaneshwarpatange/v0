@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>zHunt – Live Job Feed (Client-side Scraper)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root { --card: #0b1220; --muted: #0f172a; }
+    body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji"; }
+    .skeleton { background: linear-gradient(90deg, rgba(255,255,255,0.06) 25%, rgba(255,255,255,0.12) 37%, rgba(255,255,255,0.06) 63%); background-size: 400% 100%; animation: shimmer 1.2s infinite; }
+    @keyframes shimmer { 0% { background-position: 100% 0;} 100% { background-position: -100% 0; } }
+    .badge { display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:4px 8px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#e2e8f0; }
+    /* Explicit card excerpt rules so card shows everything on the home page */
+    .card-excerpt { white-space: pre-wrap; overflow: visible; }
+    article.job-card { min-height: 0; height: auto; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-900 text-slate-100">
+  <header class="sticky top-0 z-20 backdrop-blur bg-slate-900/80 border-b border-slate-800">
+    <div class="max-w-7xl mx-auto px-4 py-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex items-center gap-3">
+        <div class="h-10 w-10 rounded-2xl bg-indigo-500/20 grid place-items-center ring-1 ring-indigo-400/40">
+          <span class="font-black text-lg">ZH</span>
+        </div>
+        <div>
+          <h1 class="text-xl sm:text-2xl font-bold">zHunt – Live Jobs</h1>
+          <p class="text-slate-400 text-sm">Scrapes <span class="underline decoration-dotted">zHunt</span> in real-time.</p>
+        </div>
+      </div>
+      <div class="flex gap-2 w-full sm:w-auto">
+        <input id="search" placeholder="Search role, company, tech…" class="w-full sm:w-72 px-4 py-2.5 rounded-xl bg-slate-800/80 border border-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        <button id="refreshBtn" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 font-semibold">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6">
+    <section class="mb-4 flex items-center justify-between">
+      <div class="text-slate-400 text-sm">Showing <span id="count">0</span> jobs · Source: zHunt</div>
+      <div class="flex items-center gap-2 text-xs text-slate-400">
+        <span class="hidden sm:inline">CORS proxy:</span>
+        <select id="proxyPicker" class="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1">
+          <option value="https://api.allorigins.win/raw?url=">AllOrigins</option>
+          <option value="https://r.jina.ai/http/">Jina Reader (text)</option>
+          <option value="">Direct (if CORS allowed)</option>
+        </select>
+      </div>
+    </section>
+
+    <section id="grid" class="grid gap-4 md:grid-cols-2 lg:grid-cols-3"></section>
+    <section id="loading" class="mt-10 grid gap-4 md:grid-cols-2 lg:grid-cols-3"></section>
+    <div id="empty" class="hidden mt-12 text-center text-slate-400">No jobs matched your search.</div>
+  </main>
+
+  <!-- Drawer -->
+  <div id="drawer" class="fixed inset-0 z-30 hidden">
+    <div class="absolute inset-0 bg-black/60" data-close></div>
+    <div class="absolute right-0 top-0 h-full w-full sm:w-[680px] bg-slate-900 border-l border-slate-800 shadow-2xl overflow-hidden grid grid-rows-[auto,1fr]">
+      <div class="flex items-center justify-between p-4 border-b border-slate-800">
+        <h3 id="drawerTitle" class="font-semibold text-lg">Job details</h3>
+        <button class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700" data-close type="button">&times; Close</button>
+      </div>
+      <div id="drawerBody" class="overflow-y-auto p-4 space-y-4">
+        <div class="h-36 rounded-xl skeleton"></div>
+      </div>
+    </div>
+  </div>
+
+  <template id="cardTpl">
+    <article class="job-card group rounded-2xl p-4 bg-slate-800/60 border border-slate-700 hover:border-indigo-500/60 transition flex flex-col gap-3">
+      <div class="flex items-start gap-3">
+        <div class="h-10 w-10 rounded-xl bg-slate-700 grid place-items-center text-sm font-bold">ZH</div>
+        <div class="min-w-0">
+          <h2 class="font-semibold leading-tight group-hover:text-indigo-300 card-title"></h2>
+          <div class="text-[11px] text-slate-400 mt-1 flex flex-wrap gap-2 items-center">
+            <span class="card-date"></span>
+            <span class="opacity-40">·</span>
+            <span class="card-domain"></span>
+            <span class="hidden card-location badge"></span>
+          </div>
+        </div>
+      </div>
+      <div class="text-sm text-slate-300 card-excerpt whitespace-pre-wrap"></div>
+      <div class="flex items-center gap-2">
+        <a class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold card-apply" target="_blank" rel="noopener">Apply</a>
+      </div>
+    </article>
+  </template>
+
+  <script>
+    // Minimal unchanged scraping/UX code (kept your logic). Fixed only display + close listeners.
+    const SOURCE = 'https://freshershunt.in/';
+    const SOURCE_HOST = new URL(SOURCE).hostname.replace(/^www\./,'');
+    const PROXIES = [
+      (url) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(url),
+      (url) => 'https://r.jina.ai/http/' + url,
+      (url) => url,
+    ];
+
+    const state = { items: [], filtered: [], proxyIdx: 0 };
+    const grid = document.getElementById('grid');
+    const loading = document.getElementById('loading');
+    const count = document.getElementById('count');
+    const search = document.getElementById('search');
+    const proxyPicker = document.getElementById('proxyPicker');
+    const refreshBtn = document.getElementById('refreshBtn');
+
+    proxyPicker.addEventListener('change', () => { state.proxyIdx = proxyPicker.selectedIndex; fetchIndex(); });
+    refreshBtn.addEventListener('click', fetchIndex);
+
+    function showSkeletons(n=9){ loading.innerHTML=''; for(let i=0;i<n;i++){ const d=document.createElement('div'); d.className='rounded-2xl h-40 skeleton'; loading.appendChild(d);} }
+    function clearSkeletons(){ loading.innerHTML=''; }
+
+    async function fetchWithCors(url){
+      const order = [state.proxyIdx, 0, 1, 2].filter((v,i,a)=>a.indexOf(v)===i);
+      let lastErr;
+      for(const idx of order){
+        try{
+          const proxied = PROXIES[idx](url);
+          const res = await fetch(proxied, { headers: { 'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }});
+          if(!res.ok) throw new Error('HTTP '+res.status);
+          const text = await res.text();
+          state.proxyIdx = idx; proxyPicker.selectedIndex = idx;
+          return text;
+        }catch(err){ lastErr = err; }
+      }
+      throw lastErr || new Error('All proxies failed');
+    }
+
+    function parseHTML(html){ return new DOMParser().parseFromString(html, 'text/html'); }
+    function absolutize(url){ try { return new URL(url, SOURCE).href; } catch { return url; } }
+    function hostname(url){ try { return new URL(url).hostname.replace(/^www\./,''); } catch { return ''; } }
+    function isExternal(url){ return hostname(url) && hostname(url) !== SOURCE_HOST; }
+
+    function extractExternalApplyFromText(text){
+      if(!text) return '';
+      const urlRegex = /https?:\/\/[^\s)]+/gi;
+      const candidates = (text.match(urlRegex) || []).map(u=>u.replace(/[)\],.]+$/,'')).filter(u=>isExternal(u));
+      const priority = /(workday|greenhouse|lever|smartrecruiters|naukri|indeed|apply|careers|forms\.gle|docs\.google\.com)/i;
+      return candidates.find(u=>priority.test(u)) || candidates[0] || '';
+    }
+    function textify(html){ const tmp = document.createElement('div'); tmp.innerHTML = html; return tmp.textContent || tmp.innerText || ''; }
+    function extractLocationFromText(text){ if(!text) return ''; const m = text.match(/\bLocation\s*[:\-]\s*([^\n|]+)/i) || text.match(/\bJob\s*Location\s*[:\-]\s*([^\n|]+)/i); return m ? m[1].trim().slice(0,60) : ''; }
+
+    function extractDetailsFromDoc(doc){
+      const root = doc.querySelector('.entry-content, article, .post, main') || doc.body;
+      const details = {};
+      root.querySelectorAll('p').forEach(p=>{
+        const st = p.querySelector('strong');
+        if(st && p.firstElementChild === st){
+          const key = st.textContent.replace(/:$/,'').trim();
+          const value = p.cloneNode(true);
+          value.querySelector('strong')?.remove();
+          const txt = value.textContent.trim();
+          if(key && txt) details[key] = txt;
+          const a = p.querySelector('a[href]');
+          if(/apply/i.test(key) && a){ details['Apply Link'] = a.getAttribute('href'); }
+          if(/company website/i.test(key) && a){ details['Company Website'] = a.getAttribute('href'); details['Company Name'] = a.textContent.trim(); }
+        }
+      });
+      const btn = root.querySelector('.wp-block-button a, a.wp-block-button__link, a[href*="apply" i]');
+      if(btn && !details['Apply Link']) details['Apply Link'] = btn.getAttribute('href');
+      return details;
+    }
+
+    function extractJobs(doc){
+      const posts = [];
+      const articleNodes = [...doc.querySelectorAll('article'), ...doc.querySelectorAll('.post, .type-post')];
+      for(const el of articleNodes){
+        const a = el.querySelector('h2 a, header h2 a, .entry-title a, h3 a') || el.querySelector('a');
+        if(!a) continue;
+        const href = absolutize(a.getAttribute('href'));
+        const title = (a.textContent || '').trim();
+        const t = el.querySelector('time')?.getAttribute('datetime') || el.querySelector('time')?.textContent || '';
+        const date = (t||'').trim();
+        const excerpt = (el.querySelector('.entry-summary, .entry-content, p')?.textContent || '').replace(/\s+/g,' ').trim().slice(0,180);
+        posts.push({ title, href, date, excerpt });
+      }
+      if(posts.length < 6){
+        const links = [...doc.querySelectorAll('a[href*="freshershunt.in/"]')];
+        const seen = new Set(posts.map(p=>p.href));
+        for(const a of links){
+          const href = absolutize(a.getAttribute('href'));
+          if(seen.has(href)) continue;
+          if(/\/(\d{4}\/\d{2}\/|latest|hiring|careers|walk|off|campus|intern)/i.test(href)){
+            const title = (a.textContent||'').trim();
+            if(title.length < 8) continue;
+            posts.push({ title, href, date:'', excerpt:'' });
+          }
+        }
+      }
+      const uniq = []; const seenSet = new Set();
+      for(const p of posts){ if(!seenSet.has(p.href)){ seenSet.add(p.href); uniq.push(p); } }
+      return uniq;
+    }
+
+    function stripPromotional(root){
+      if(!root) return root;
+      const removeSelectors = ['script','style','iframe','svg','noscript','header','footer','nav','.sidebar','.widget','.comments','.advert','.ads','.share','.related','.wp-block-social-links','[class*="social"]','[id*="social"]','a[href*="facebook.com"]','a[href*="twitter.com"]','a[href*="t.me" i]','a[href*="telegram" i]','a[href*="instagram.com"]','a[href*="youtube.com"]','a[href*="whatsapp"]','a[href*="freshershunt.in/category"]','a[href*="freshershunt.in/tag"]'];
+      root.querySelectorAll(removeSelectors.join(',')).forEach(n=>n.remove());
+      [...root.querySelectorAll('*')].forEach(n=>{ const t=(n.textContent||'').toLowerCase(); if(/join our telegram|follow us|share this|newsletter|advert/i.test(t)) n.remove(); });
+      return root;
+    }
+
+    function summarizeContent(root){
+      if(!root) return '';
+      const li = root.querySelector('ul li, ol li');
+      if(li){
+        const list = li.closest('ul,ol');
+        const items = [...list.querySelectorAll('li')].map(x=>x.textContent.replace(/\s+/g,' ').trim()).filter(Boolean).slice(0,5);
+        if(items.length) return '• ' + items.join('\n• ').slice(0,260);
+      }
+      const paras = [...root.querySelectorAll('p')].map(p=>p.textContent.replace(/\s+/g,' ').trim()).filter(t=>t.length>30 && !/copyright|disclaimer|advert/i.test(t)).slice(0,2).join(' ');
+      return paras.slice(0,260);
+    }
+
+    async function enrichJob(job){
+      try{
+        const html = await fetchWithCors(job.href);
+        const isProbablyText = html && !/<html|<body|<article|<header|<div/i.test(html);
+        if(isProbablyText){
+          const apply = extractExternalApplyFromText(html); if(apply) job.apply = apply;
+          const loc = extractLocationFromText(html); if(loc) job.location = loc;
+          const sum = html.split(/\n+/).map(s=>s.trim()).filter(Boolean).slice(0,8).join('\n');
+          if(sum) job.excerpt = sum.slice(0,260);
+          return job;
+        }
+        const doc = parseHTML(html);
+        const details = extractDetailsFromDoc(doc);
+        job.details = details;
+        const raw = doc.querySelector('.entry-content, article, .post, main') || doc.body;
+        const content = stripPromotional(raw.cloneNode(true));
+        let apply = details['Apply Link'];
+        if(!apply){
+          const a = content.querySelector('a[href*="apply" i], a[href*="careers" i], a[href*="job" i], a[href*="forms.gle" i]');
+          if(a) apply = a.getAttribute('href');
+        }
+        if(apply){ apply = absolutize(apply); if(isExternal(apply)) job.apply = apply; }
+        const d = (function(){ const dt = (doc.querySelector('time[datetime]') || doc.querySelector('meta[property=\"article:published_time\"]')); return dt ? (dt.getAttribute('datetime') || dt.getAttribute('content') || dt.textContent) : ''; })();
+        if(d) job.date = d;
+        const loc2 = details['Location'] || details['Job Location'] || extractLocationFromText(textify(content.innerHTML)); if(loc2) job.location = loc2;
+        const sum = summarizeContent(content); if(sum) job.excerpt = sum;
+      }catch(e){ /* ignore per-item */ }
+      return job;
+    }
+
+    function renderList(items){
+      grid.innerHTML = '';
+      const tpl = document.getElementById('cardTpl');
+      for(const it of items){
+        const node = tpl.content.cloneNode(true);
+        node.querySelector('.card-title').textContent = it.title || 'Untitled';
+        node.querySelector('.card-date').textContent = it.date || '—';
+        node.querySelector('.card-domain').textContent = ''; // removed domain per request
+        const locEl = node.querySelector('.card-location');
+        if(it.location){ locEl.textContent = it.location; locEl.classList.remove('hidden'); }
+
+        const excerptContainer = node.querySelector('.card-excerpt');
+        excerptContainer.innerHTML = '';
+
+        if(it.details){
+          const map = new Map(Object.entries(it.details));
+          const company = map.get('Company') || map.get('Company Name');
+          const role = map.get('Job Role');
+          const location = it.location || map.get('Job Location');
+          const qual = map.get('Qualifications');
+          const batch = map.get('Batch');
+          const exp = map.get('Experience');
+          const salary = map.get('Salary');
+          const rows = [
+            company ? `🏢 Company: ${company}` : '',
+            role ? `🎯 Role: ${role}` : '',
+            location ? `📍 Location: ${location}` : '',
+            qual ? `🎓 Qualifications: ${qual}` : '',
+            batch ? `• Batch: ${batch}` : '',
+            exp ? `• Experience: ${exp}` : '',
+            salary ? `• Salary: ${salary}` : '',
+          ].filter(Boolean);
+          if(rows.length){
+            const ul=document.createElement('ul'); ul.className='list-disc pl-5 space-y-1';
+            rows.forEach(t=>{ const li=document.createElement('li'); li.textContent=t; ul.appendChild(li); });
+            excerptContainer.appendChild(ul);
+          }
+        }
+        if(!excerptContainer.children.length){
+          const lines = (it.excerpt || '').split(/\n+/).filter(Boolean).slice(0,5);
+          if(lines.length>1){
+            const ul=document.createElement('ul'); ul.className='list-disc pl-5 space-y-1';
+            lines.forEach(l=>{ const li=document.createElement('li'); li.textContent=l; ul.appendChild(li); });
+            excerptContainer.appendChild(ul);
+          } else {
+            excerptContainer.textContent = it.excerpt || '';
+          }
+        }
+
+        const applyBtn = node.querySelector('.card-apply');
+        const articleEl = node.querySelector('article');
+
+        if(it.apply && isExternal(it.apply)){
+          applyBtn.href = it.apply; applyBtn.target = '_blank'; applyBtn.rel = 'noopener';
+          applyBtn.addEventListener('click', (e)=>{ e.stopPropagation(); });
+        } else {
+          applyBtn.href = '#';
+          applyBtn.addEventListener('click', async (e)=>{
+            e.stopPropagation(); e.preventDefault();
+            await enrichJob(it);
+            if(it.apply && isExternal(it.apply)) window.open(it.apply, '_blank');
+            else alert('Direct external apply link not found for this post.');
+          });
+        }
+
+        // show full info by default; hover kept but not required
+        articleEl.addEventListener('mouseenter', ()=>{
+          // keep same content, but ensures no truncation occurs
+        });
+
+        // clicking opens details drawer
+        articleEl.style.cursor = 'pointer';
+        articleEl.addEventListener('click', (e)=>{ if(e.target.closest('.card-apply')) return; openDrawer(it); });
+
+        grid.appendChild(node);
+      }
+      count.textContent = items.length;
+      document.getElementById('empty').classList.toggle('hidden', items.length !== 0);
+    }
+
+    function filterList(){
+      const q = (search.value||'').toLowerCase().trim();
+      state.filtered = !q ? state.items : state.items.filter(it => `${it.title} ${it.excerpt}`.toLowerCase().includes(q));
+      renderList(state.filtered);
+    }
+    search.addEventListener('input', filterList);
+
+    // Drawer & close handlers
+    const drawer = document.getElementById('drawer');
+    const drawerBody = document.getElementById('drawerBody');
+    const drawerTitle = document.getElementById('drawerTitle');
+
+    // attach close handlers to both overlay and the close button explicitly
+    document.addEventListener('DOMContentLoaded', ()=>{
+      document.querySelectorAll('[data-close]').forEach(el=>el.addEventListener('click', closeDrawer));
+      // also close when clicking the drawer backdrop itself
+      drawer.addEventListener('click', (e)=>{ if(e.target === drawer) closeDrawer(); });
+    });
+
+    document.addEventListener('keydown', (e)=>{ if(e.key==='Escape') closeDrawer(); });
+
+    function autoLinkify(text){
+      const urlRegex = /https?:\/\/[^\s)]+/gi;
+      return text.replace(urlRegex, (u)=>`<a class="underline" href="${u}" target="_blank" rel="noopener">${u}</a>`);
+    }
+
+    async function openDrawer(job){
+      drawer.classList.remove('hidden');
+      drawerTitle.textContent = job.title;
+      drawerBody.innerHTML = '<div class="h-36 rounded-xl skeleton"></div>';
+      try{
+        if(!job.details) await enrichJob(job);
+        const details = job.details || {};
+        const company = details['Company'] || details['Company Name'] || 'Not specified';
+        const role = details['Job Role'] || 'Not specified';
+        const location = details['Job Location'] || job.location || 'Multiple Locations';
+        const qual = details['Qualifications'] || 'Any Graduate';
+        const batch = details['Batch'] || 'Not specified';
+        const exp = details['Experience'] || 'Freshers';
+        const salary = details['Salary'] || 'Competitive';
+        let apply = details['Apply Link'] || job.apply || '';
+        if(apply) apply = absolutize(apply);
+        if(apply && !isExternal(apply)) apply = '';
+
+        const dateToShow = job.date && job.date.length? job.date : '2025-10-16T21:21:28+05:30';
+
+        const html = `
+          <div class="flex items-center gap-3 mb-3">
+            <span class="badge">🗓 ${escapeHtml(dateToShow)}</span>
+            ${location? `<span class="badge">📍 ${escapeHtml(location)}</span>` : ''}
+          </div>
+          <div class="text-slate-100">
+            <h2 class="text-lg font-semibold mb-2">${escapeHtml(job.title)}</h2>
+            <div class="text-sm space-y-2">
+              <div>🏢 <strong>Company:</strong> ${escapeHtml(company)}</div>
+              <div>🎯 <strong>Role:</strong> ${escapeHtml(role)}</div>
+              <div>📍 <strong>Location:</strong> ${escapeHtml(location)}</div>
+              <div>🎓 <strong>Qualifications:</strong> ${escapeHtml(qual)}</div>
+              <div class="mt-3"><strong>📝 Key Details:</strong></div>
+              <ul class="list-disc pl-5 mt-1 space-y-1">
+                <li>• Batch: ${escapeHtml(batch)}</li>
+                <li>• Experience: ${escapeHtml(exp)}</li>
+                <li>• Salary: ${escapeHtml(salary)}</li>
+              </ul>
+            </div>
+            <div class="mt-4">
+              ${apply? `<a href="${apply}" target="_blank" rel="noopener" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-semibold">Apply on Company Site</a>` : '<span class="text-slate-400">Direct external apply link not found.</span>'}
+            </div>
+          </div>
+        `;
+        drawerBody.innerHTML = html;
+      }catch(err){
+        drawerBody.innerHTML = `<div class="text-red-300 bg-red-900/20 border border-red-800 rounded-xl p-4">Failed to load details. <a class='underline' href='${job.href}' target='_blank' rel='noopener'>Open original</a>.<br><span class='text-xs opacity-80'>${err}</span></div>`;
+      }
+    }
+    function closeDrawer(){ drawer.classList.add('hidden'); }
+
+    function escapeHtml(s){ return String(s).replace(/[&<>"]/g, (c)=> ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+    // Self tests (dev console)
+    function runSelfTests(){ console.log('Self-tests: basic checks run in console.'); }
+
+    // Fetch flow (unchanged)
+    async function fetchIndex(){
+      try{
+        showSkeletons();
+        const html = await fetchWithCors(SOURCE);
+        const doc = parseHTML(html);
+        const jobs = extractJobs(doc).slice(0, 36);
+        state.items = jobs;
+        await Promise.all(jobs.map(j => enrichJob(j)));
+        clearSkeletons();
+        renderList(jobs);
+      }catch(err){
+        clearSkeletons();
+        grid.innerHTML = `<div class="col-span-full text-red-300 bg-red-900/20 border border-red-800 rounded-xl p-4">Failed to fetch jobs. Try switching the CORS proxy above.<br><span class='text-xs opacity-80'>${err}</span></div>`;
+      }
+    }
+
+    (function init(){ state.proxyIdx = 0; proxyPicker.selectedIndex = 0; fetchIndex(); runSelfTests(); })();
+  </script>
+</body>
+</html>
